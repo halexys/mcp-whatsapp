@@ -99,6 +99,65 @@ func (s *Store) RepairOwnNumberChatNames(ctx context.Context) error {
 	return nil
 }
 
+// IsPlaceholderChatName reports whether a chat name is only a number (a phone
+// number or a LID user part stored before the contact's name was known) or
+// empty, so a real name may replace it.
+func IsPlaceholderChatName(name string) bool {
+	name = strings.TrimPrefix(strings.TrimSpace(name), "+")
+	for _, r := range name {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// RepairPlaceholderChatNames gives direct chats whose stored name is only a
+// number the contact's synced name, once WhatsApp has sent it, or else the
+// chat's phone number in place of a LID. It returns how many chats were
+// renamed.
+func (s *Store) RepairPlaceholderChatNames(ctx context.Context) (int, error) {
+	if s.db == nil || s.whatsmeowDB == nil {
+		return 0, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT jid, name FROM chats WHERE jid LIKE '%@s.whatsapp.net' OR jid LIKE '%@lid'")
+	if err != nil {
+		return 0, err
+	}
+	type rename struct{ jid, name string }
+	var renames []rename
+	for rows.Next() {
+		var jid string
+		var name sql.NullString
+		if err := rows.Scan(&jid, &name); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if !IsPlaceholderChatName(name.String) {
+			continue
+		}
+		real := s.ContactName(jid)
+		if real == "" && strings.HasSuffix(jid, "@s.whatsapp.net") {
+			// No name known yet: the phone number reads better than a LID.
+			real = jidUser(jid)
+		}
+		if real != "" && real != name.String {
+			renames = append(renames, rename{jid, real})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, r := range renames {
+		if _, err := s.db.ExecContext(ctx, "UPDATE chats SET name = ? WHERE jid = ?", r.name, r.jid); err != nil {
+			return 0, err
+		}
+	}
+	return len(renames), nil
+}
+
 // searchContactNames returns address-book contacts whose name or JID matches
 // the LIKE pattern, as a jid -> display-name map. Empty when the whatsmeow
 // store is unavailable.

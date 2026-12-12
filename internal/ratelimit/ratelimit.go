@@ -38,6 +38,9 @@ type Config struct {
 	// minute. The original 17-way parallel fanout died on a usync 429, not a
 	// send 429 — usync has its own, tighter server-side budget.
 	MaxUsyncPerMinute int
+	// Disabled admits every send and lookup (WHATSAPP_MCP_RATE_LIMIT=off).
+	// WhatsApp's own anti-abuse limits still apply and can restrict the account.
+	Disabled bool
 }
 
 // DefaultConfig returns the limits derived from the incident that motivated
@@ -85,6 +88,9 @@ func New(cfg Config) *Limiter {
 // recipient is a group or a JID we have prior inbound history with. A denied
 // decision does not consume budget.
 func (l *Limiter) AllowSend(isContact bool) Decision {
+	if l.cfg.Disabled {
+		return Decision{Allowed: true}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock()
@@ -125,6 +131,9 @@ func (l *Limiter) AllowSend(isContact bool) Decision {
 // AllowUsync atomically checks whether an is_on_whatsapp lookup is permitted
 // and, if so, records it. A denied decision does not consume budget.
 func (l *Limiter) AllowUsync() Decision {
+	if l.cfg.Disabled {
+		return Decision{Allowed: true}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock()

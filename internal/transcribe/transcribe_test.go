@@ -240,3 +240,29 @@ func TestConfigFromEnv(t *testing.T) {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
+
+func TestConfigFromEnv_LocalWhisper(t *testing.T) {
+	t.Setenv("WHATSAPP_MCP_TRANSCRIBE_URL", "")
+	t.Setenv("WHATSAPP_MCP_WHISPER_MODEL", " /models/ggml-large-v3-turbo-q8_0.bin ")
+	t.Setenv("WHATSAPP_MCP_TRANSCRIBE_AUTO", "")
+	c := ConfigFromEnv()
+	if !c.Enabled() || !c.Local() || !c.Auto {
+		t.Fatalf("local model should enable local auto transcription: %+v", c)
+	}
+	if c.ModelName() != "ggml-large-v3-turbo-q8_0" {
+		t.Fatalf("ModelName = %q", c.ModelName())
+	}
+	t.Setenv("WHATSAPP_MCP_TRANSCRIBE_AUTO", "0")
+	if ConfigFromEnv().Auto {
+		t.Fatal("WHATSAPP_MCP_TRANSCRIBE_AUTO=0 must disable auto")
+	}
+}
+
+func TestConfigFromEnv_RemoteNotAutoByDefault(t *testing.T) {
+	t.Setenv("WHATSAPP_MCP_WHISPER_MODEL", "")
+	t.Setenv("WHATSAPP_MCP_TRANSCRIBE_URL", "http://127.0.0.1:9000")
+	t.Setenv("WHATSAPP_MCP_TRANSCRIBE_AUTO", "")
+	if c := ConfigFromEnv(); c.Auto || c.Local() {
+		t.Fatalf("remote service must not auto-upload by default: %+v", c)
+	}
+}

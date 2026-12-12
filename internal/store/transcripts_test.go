@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -29,5 +30,37 @@ func TestTranscripts_RoundTrip(t *testing.T) {
 	}
 	if g, _ := s.GetTranscript(ctx, "m1", "c2"); g.Text != "otro" {
 		t.Fatalf("chats must be independent: %+v", g)
+	}
+}
+
+func TestListMessages_IncludesAndSearchesTranscript(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	const chat = "447700000001@s.whatsapp.net"
+	if err := s.PutTranscript(ctx, Transcript{MessageID: "a4", ChatJID: chat, Text: "te mando el pago mañana\n\"ok\""}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.ListMessages(ctx, ListMessagesParams{Query: "PAGO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "a4" || got[0].Transcript == "" {
+		t.Fatalf("search by transcript = %+v", got)
+	}
+
+	all, err := s.ListMessages(ctx, ListMessagesParams{ChatJID: chat, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all {
+		if m.ID != "a4" && m.Transcript != "" {
+			t.Fatalf("transcript leaked onto %s", m.ID)
+		}
+	}
+
+	line := s.FormatMessage(ctx, got[0], false)
+	if !strings.Contains(line, `[transcript: "te mando el pago mañana\n\"ok\""]`) || strings.Count(line, "\n") != 1 {
+		t.Fatalf("formatted line = %q", line)
 	}
 }

@@ -30,6 +30,8 @@ var readOnlyToolAccess = map[string]bool{
 	"request_sync":              true,
 	"resync_labels":             true,
 	"search_contacts":           true,
+	"search_conversations":      true,
+	"search_messages":           true,
 	"send_audio_message":        false,
 	"send_contact_card":         false,
 	"send_file":                 false,
@@ -65,6 +67,7 @@ var readOnlyToolAccess = map[string]bool{
 // maybeMarkChatRead). Common result helpers live in result.go.
 func (s *Server) registerTools() {
 	s.registerQueryTools()
+	s.registerSearchTools()
 	s.registerSendTools()
 	s.registerMessageTools()
 

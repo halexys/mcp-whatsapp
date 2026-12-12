@@ -46,6 +46,13 @@ func (s *Store) FormatMessage(ctx context.Context, m Message, showChatInfo bool)
 	b.WriteString(": ")
 	b.WriteString(contentPrefix)
 	b.WriteString(formatMessageContent(m.Content, m.Edited, m.Revoked, m.RevokedAt))
+	if m.Transcript != "" && !m.Revoked {
+		// Escaped as a Go string literal so the transcript stays on one line
+		// and cannot close the annotation early.
+		b.WriteString(" [transcript: ")
+		b.WriteString(strconv.Quote(m.Transcript))
+		b.WriteString("]")
+	}
 	if m.QuotedMessageID != "" {
 		b.WriteString(" ")
 		b.WriteString(formatQuote(m))

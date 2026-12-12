@@ -43,8 +43,12 @@ func (c *Client) StartEventHandler() {
 			c.handleMediaRetry(v)
 		case *events.DeleteForMe:
 			c.handleDeleteForMe(v)
+		case *events.Contact, *events.PushName, *events.AppStateSyncComplete:
+			c.scheduleChatNameRepair()
 		case *events.Connected:
 			c.log.Infof("Connected to WhatsApp")
+			c.scheduleChatNameRepair()
+			c.scheduleIndex()
 			c.wakeArchive()
 			c.replayPendingPollVotes(nil)
 			if c.labelsEnabled {
@@ -231,6 +235,8 @@ func (c *Client) handleMessage(msg *events.Message) {
 	if pollOptions != nil {
 		c.replayPendingPollVotes([]string{msg.Info.Chat.String()})
 	}
+	c.maybeAutoTranscribe(nm.msg)
+	c.scheduleIndex()
 
 	direction := "<-"
 	if msg.Info.IsFromMe {
@@ -253,6 +259,7 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 	if historySync.Data.SyncType != nil {
 		syncType = historySync.Data.SyncType.String()
 	}
+	defer c.scheduleIndex()
 	c.log.Infof("Received history sync event (type: %s) with %d conversations",
 		syncType, len(historySync.Data.Conversations))
 
@@ -603,7 +610,10 @@ func (c *Client) aggregatedPollVotes(info *waProto.WebMessageInfo, pollID, chatJ
 //
 // The cache hit and the lookup start log at Debug: they run for every message.
 func (c *Client) GetChatName(jid types.JID, chatJID string, conversation *waHistorySync.Conversation, sender string) string {
-	if existing := c.store.FindChatName(chatJID); existing != "" {
+	existing := c.store.FindChatName(chatJID)
+	// A direct chat stored under a bare number (the contact's name was not
+	// synced yet) is looked up again; a real name is kept.
+	if existing != "" && (jid.Server == "g.us" || !store.IsPlaceholderChatName(existing)) {
 		c.log.Debugf("Using existing chat name for %s: %s", c.redactor.JID(chatJID), c.redactor.Body(existing))
 		return existing
 	}
@@ -630,11 +640,42 @@ func (c *Client) GetChatName(jid types.JID, chatJID string, conversation *waHist
 		c.log.Debugf("Getting name for contact: %s", c.redactor.JID(chatJID))
 
 		name = c.resolveChatNameFallback(context.Background(), jid, sender)
+		if store.IsPlaceholderChatName(name) {
+			// jid may be the LID form; the normalised chat JID is usually the
+			// phone number, which has the contact entry (and reads better than
+			// a LID when no name is known at all).
+			if n := c.store.ContactName(chatJID); n != "" {
+				name = n
+			} else if pn, err := types.ParseJID(chatJID); err == nil && pn.Server == types.DefaultUserServer {
+				name = pn.User
+			}
+		}
+		if existing != "" && store.IsPlaceholderChatName(name) {
+			name = existing
+		}
 
 		c.log.Infof("Using contact name for %s: %s", c.redactor.JID(chatJID), c.redactor.Body(name))
 	}
 
 	return name
+}
+
+// scheduleChatNameRepair renames chats still stored under a bare number once
+// contact names arrive. Contact events come in bursts during app-state sync,
+// so the repair runs once, a few seconds after the first event of a burst.
+func (c *Client) scheduleChatNameRepair() {
+	if !c.nameRepairPending.CompareAndSwap(false, true) {
+		return
+	}
+	time.AfterFunc(5*time.Second, func() {
+		c.nameRepairPending.Store(false)
+		n, err := c.store.RepairPlaceholderChatNames(context.Background())
+		if err != nil {
+			c.log.Warnf("Chat name repair failed: %s", c.redactor.Err(err))
+		} else if n > 0 {
+			c.log.Infof("Named %d chats from synced contacts", n)
+		}
+	})
 }
 
 // resolveChatNameFallback looks up a chat's name via GetGroupInfo (for

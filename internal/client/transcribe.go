@@ -86,12 +86,13 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 		ChatJID:   chatJID,
 		Text:      res.Text,
 		Language:  res.Language,
-		Model:     c.transcribeCfg.Model,
+		Model:     c.transcribeCfg.ModelName(),
 		Duration:  res.Duration,
 	}
 	if err := c.store.PutTranscript(ctx, t); err != nil {
 		return nil, false, err
 	}
+	c.scheduleIndex()
 	if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
 		return nil, false, err
 	}
@@ -123,4 +124,23 @@ func (c *Client) checkAudioDuration(path string) error {
 		return fmt.Errorf("audio is %ds long; the transcription limit is %ds (WHATSAPP_MCP_TRANSCRIBE_MAX_SECONDS)", secs, limit)
 	}
 	return nil
+}
+
+// maybeAutoTranscribe transcribes a live incoming audio message in the
+// background when automatic transcription is on (WHATSAPP_MCP_TRANSCRIBE_AUTO,
+// default on with the local whisper engine). View-once and disappearing audio
+// is left alone. Failures are logged and the message stays untranscribed;
+// transcribe_audio can retry it on demand.
+func (c *Client) maybeAutoTranscribe(m store.Message) {
+	if m.MediaType != "audio" || m.ArchivePrivate || !c.transcribeCfg.Enabled() || !c.transcribeCfg.Auto {
+		return
+	}
+	go func() {
+		t, _, err := c.TranscribeAudio(context.Background(), m.ID, m.ChatJID, "")
+		if err != nil {
+			c.log.Warnf("Auto-transcription of %s failed: %s", m.ID, c.redactor.Err(err))
+			return
+		}
+		c.log.Infof("Transcribed voice note %s (%.0fs, %s)", m.ID, t.Duration, t.Language)
+	}()
 }

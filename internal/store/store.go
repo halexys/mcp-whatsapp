@@ -73,6 +73,9 @@ type Message struct {
 	QuotedChatJID   string `json:"quoted_chat_jid,omitempty"`
 	QuotedSenderJID string `json:"quoted_sender_jid,omitempty"`
 	QuotedText      string `json:"quoted_text,omitempty"`
+	// Transcript is the cached speech-to-text of an audio message (untrusted
+	// third-party content), empty when it has not been transcribed.
+	Transcript string `json:"transcript,omitempty"`
 }
 
 // Chat is a cached WhatsApp chat.
@@ -110,6 +113,8 @@ type Store struct {
 	db          *sql.DB
 	whatsmeowDB *sql.DB
 	dir         string
+	fts         bool // messages_fts is available (see search.go)
+	vectors     vectorCache
 	// ponytail: serialize message writes, deletion markers and archive publication per store.
 	messageWriteMu sync.Mutex
 }
@@ -152,6 +157,15 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply transcripts schema: %w", err)
 	}
+	fts, err := setupFTS(db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := setupSemantic(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Tighten messages.db after schema has been applied (the file exists
 	// by then). IsNotExist-tolerate in case a future sqlite driver version
 	// defers file creation.
@@ -172,7 +186,7 @@ func Open(dir string) (*Store, error) {
 		return nil, fmt.Errorf("chmod whatsapp.db: %w", err)
 	}
 
-	return &Store{db: db, whatsmeowDB: waDB, dir: dir}, nil
+	return &Store{db: db, whatsmeowDB: waDB, dir: dir, fts: fts}, nil
 }
 
 // DB returns the underlying message database handle (tests only).

@@ -239,3 +239,17 @@ func TestConcurrentSends(t *testing.T) {
 		t.Fatalf("expected exactly 1 send admitted at a frozen clock, got %d", allowed)
 	}
 }
+
+func TestDisabledAdmitsEverything(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Disabled = true
+	l := New(cfg)
+	for i := 0; i < 100; i++ {
+		if d := l.AllowSend(i%2 == 0); !d.Allowed {
+			t.Fatalf("send %d denied: %+v", i, d)
+		}
+		if d := l.AllowUsync(); !d.Allowed {
+			t.Fatalf("usync %d denied: %+v", i, d)
+		}
+	}
+}

@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mdp/qrterminal"
@@ -83,9 +85,17 @@ type Client struct {
 	transcribeFn    func(ctx context.Context, cfg transcribe.Config, path, language string) (transcribe.Result, error)
 	transcribeOnce  sync.Once
 	transcribeSlots chan struct{}
-	mediaOnce       sync.Once
-	mediaSlots      chan struct{}
-	archive         *mediaArchive
+
+	// nameRepairPending debounces scheduleChatNameRepair.
+	nameRepairPending atomic.Bool
+
+	// Semantic index (see semantic.go): indexPending debounces scheduleIndex,
+	// indexMu keeps one indexing pass at a time.
+	indexPending atomic.Bool
+	indexMu      sync.Mutex
+	mediaOnce    sync.Once
+	mediaSlots   chan struct{}
+	archive      *mediaArchive
 	// isConnected and waSend are wa's IsConnected and SendMessage, used by
 	// SendReply, SendReaction, polls and contact cards (waSend through the
 	// rate-limited sendMessage); tests replace them.
@@ -128,7 +138,12 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 
 	limiter := cfg.RateLimiter
 	if limiter == nil {
-		limiter = ratelimit.New(ratelimit.DefaultConfig())
+		rl := ratelimit.DefaultConfig()
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("WHATSAPP_MCP_RATE_LIMIT")), "off") {
+			rl.Disabled = true
+			logger.Warnf("Send rate limiting is OFF (WHATSAPP_MCP_RATE_LIMIT=off): only WhatsApp's own limits apply")
+		}
+		limiter = ratelimit.New(rl)
 	}
 
 	// Pairing properties are read when the handshake is built, so they

@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sealjay/mcp-whatsapp/internal/whisper"
 )
 
 const (
@@ -41,18 +43,35 @@ type Config struct {
 	MaxSeconds  int    // refuse audio longer than this (default 600)
 	AllowRemote bool   // permit a non-loopback URL
 	Timeout     time.Duration
+	// WhisperModel is a whisper.cpp ggml model file. When set, audio is
+	// transcribed in-process (build tag "whisper") and never leaves the machine;
+	// it takes precedence over URL.
+	WhisperModel string
+	// Auto transcribes incoming voice notes as they arrive.
+	Auto bool
 }
 
 // ConfigFromEnv reads the WHATSAPP_MCP_TRANSCRIBE_* variables.
 func ConfigFromEnv() Config {
 	c := Config{
-		URL:         strings.TrimSpace(os.Getenv("WHATSAPP_MCP_TRANSCRIBE_URL")),
-		Model:       strings.TrimSpace(os.Getenv("WHATSAPP_MCP_TRANSCRIBE_MODEL")),
-		Language:    strings.TrimSpace(os.Getenv("WHATSAPP_MCP_TRANSCRIBE_LANGUAGE")),
-		Token:       os.Getenv("WHATSAPP_MCP_TRANSCRIBE_TOKEN"),
-		MaxSeconds:  defaultMaxSeconds,
-		AllowRemote: os.Getenv("WHATSAPP_MCP_TRANSCRIBE_ALLOW_REMOTE") == "1",
-		Timeout:     defaultTimeout,
+		URL:          strings.TrimSpace(os.Getenv("WHATSAPP_MCP_TRANSCRIBE_URL")),
+		Model:        strings.TrimSpace(os.Getenv("WHATSAPP_MCP_TRANSCRIBE_MODEL")),
+		Language:     strings.TrimSpace(os.Getenv("WHATSAPP_MCP_TRANSCRIBE_LANGUAGE")),
+		Token:        os.Getenv("WHATSAPP_MCP_TRANSCRIBE_TOKEN"),
+		MaxSeconds:   defaultMaxSeconds,
+		AllowRemote:  os.Getenv("WHATSAPP_MCP_TRANSCRIBE_ALLOW_REMOTE") == "1",
+		Timeout:      defaultTimeout,
+		WhisperModel: strings.TrimSpace(os.Getenv("WHATSAPP_MCP_WHISPER_MODEL")),
+	}
+	// Automatic transcription defaults to on with the local engine (nothing is
+	// uploaded) and off with a remote service; WHATSAPP_MCP_TRANSCRIBE_AUTO
+	// overrides either way.
+	c.Auto = c.WhisperModel != ""
+	switch strings.TrimSpace(os.Getenv("WHATSAPP_MCP_TRANSCRIBE_AUTO")) {
+	case "1", "true":
+		c.Auto = true
+	case "0", "false":
+		c.Auto = false
 	}
 	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("WHATSAPP_MCP_TRANSCRIBE_MAX_SECONDS"))); err == nil && v > 0 {
 		c.MaxSeconds = v
@@ -61,7 +80,18 @@ func ConfigFromEnv() Config {
 }
 
 // Enabled reports whether a service URL is configured.
-func (c Config) Enabled() bool { return c.URL != "" }
+func (c Config) Enabled() bool { return c.URL != "" || c.WhisperModel != "" }
+
+// Local reports whether transcription runs in-process.
+func (c Config) Local() bool { return c.WhisperModel != "" }
+
+// ModelName is what gets recorded alongside a transcript.
+func (c Config) ModelName() string {
+	if c.Local() {
+		return strings.TrimSuffix(filepath.Base(c.WhisperModel), ".bin")
+	}
+	return c.Model
+}
 
 // endpoint validates the configuration and returns the full request URL.
 func (c Config) endpoint() (string, error) {
@@ -94,7 +124,7 @@ func isLoopbackHost(host string) bool {
 }
 
 // ErrNotConfigured is returned when no service URL is set.
-var ErrNotConfigured = errors.New("transcription is not configured: set WHATSAPP_MCP_TRANSCRIBE_URL to an OpenAI-compatible speech-to-text service")
+var ErrNotConfigured = errors.New("transcription is not configured: set WHATSAPP_MCP_WHISPER_MODEL to a local whisper.cpp model, or WHATSAPP_MCP_TRANSCRIBE_URL to an OpenAI-compatible speech-to-text service")
 
 // Result is a transcription.
 type Result struct {
@@ -127,6 +157,13 @@ func ReadAudio(path string) ([]byte, error) {
 // Transcribe uploads the audio file at path to the service. language overrides
 // the configured default when non-empty.
 func Transcribe(ctx context.Context, cfg Config, path, language string) (Result, error) {
+	if cfg.Local() {
+		text, lang, dur, err := whisper.Transcribe(ctx, cfg.WhisperModel, path, firstNonEmpty(language, cfg.Language))
+		if err != nil {
+			return Result{}, fmt.Errorf("transcription: %w", err)
+		}
+		return Result{Text: text, Language: lang, Duration: dur}, nil
+	}
 	endpoint, err := cfg.endpoint()
 	if err != nil {
 		return Result{}, err

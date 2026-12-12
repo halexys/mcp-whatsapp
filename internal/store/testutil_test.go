@@ -46,6 +46,10 @@ func openTestStore(t *testing.T) *Store {
 		db.Close()
 		t.Fatalf("apply seed: %v", err)
 	}
+	if _, err := db.Exec(transcriptsSchema); err != nil {
+		db.Close()
+		t.Fatalf("apply transcripts schema: %v", err)
+	}
 
 	// A second handle to the same shared-cache DB, playing the role of
 	// whatsmeowDB. LID lookups hit the same underlying tables.
@@ -56,10 +60,18 @@ func openTestStore(t *testing.T) *Store {
 	}
 	waDB.SetMaxOpenConns(1)
 
+	fts, err := setupFTS(db)
+	if err != nil {
+		t.Fatalf("setup fts: %v", err)
+	}
+	if err := setupSemantic(db); err != nil {
+		t.Fatalf("setup semantic: %v", err)
+	}
 	s := &Store{
 		db:          db,
 		whatsmeowDB: waDB,
 		dir:         t.TempDir(),
+		fts:         fts,
 	}
 	t.Cleanup(func() {
 		_ = s.Close()

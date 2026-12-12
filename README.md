@@ -4,10 +4,20 @@
 [![CI](https://github.com/Sealjay/mcp-whatsapp/actions/workflows/ci.yml/badge.svg)](https://github.com/Sealjay/mcp-whatsapp/actions/workflows/ci.yml)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![MCP](https://img.shields.io/badge/MCP-protocol-6366f1)](https://modelcontextprotocol.io/)
-[![43 tools](https://img.shields.io/badge/tools-43-blue)](#tools)
+[![45 tools](https://img.shields.io/badge/tools-45-blue)](#tools)
 [![whatsmeow](https://img.shields.io/badge/whatsmeow-multidevice-25D366?logo=whatsapp&logoColor=white)](https://github.com/tulir/whatsmeow)
 [![Sealjay/mcp-whatsapp MCP server](https://glama.ai/mcp/servers/Sealjay/mcp-whatsapp/badges/score.svg?)](https://glama.ai/mcp/servers/Sealjay/mcp-whatsapp)
 [![GitHub issues](https://img.shields.io/github/issues/Sealjay/mcp-whatsapp)](https://github.com/Sealjay/mcp-whatsapp/issues)
+
+> **Fork of [Sealjay/mcp-whatsapp](https://github.com/Sealjay/mcp-whatsapp)** (itself derived from [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp)), MIT licensed. This fork adds, all inside the one binary and running locally:
+>
+> - **Local speech-to-text**: whisper.cpp (Vulkan GPU, CPU fallback) and libopus linked in; voice notes are transcribed on arrival and their text shows in `list_messages`.
+> - **Search**: an FTS5 full-text index (`search_messages`, accent- and case-insensitive, includes transcripts) and semantic search by meaning (`search_conversations`, EmbeddingGemma via llama.cpp, fused with full-text ranks).
+> - Models are freed from GPU memory after 10 idle minutes; the discrete GPU is preferred over an integrated one.
+> - Chats stored under a bare number get their contact's name once contacts sync.
+> - `WHATSAPP_MCP_RATE_LIMIT=off` to disable the send throttle (at your own risk).
+>
+> Build with `make build-whisper` (needs cmake, glslc, libvulkan-dev, spirv-headers, libopus-dev). See the configuration section for `WHATSAPP_MCP_WHISPER_MODEL` and `WHATSAPP_MCP_EMBED_MODEL`.
 
 A local-first WhatsApp [MCP](https://modelcontextprotocol.io/) server for AI assistants, built as a single Go binary. Search cached conversations, send messages, manage groups and work with media through your own WhatsApp account. One HTTP daemon maintains the connection and local SQLite cache, and multiple MCP clients can share it.
 
@@ -22,7 +32,7 @@ What you can do with it:
 - Transcribe voice notes through a speech-to-text service you configure (opt-in).
 - Run with `serve -read-only` to exclude message-sending and account-mutation tools.
 
-There are 43 tools advertised by default. That count includes `transcribe_audio`, which needs a speech-to-text endpoint before it can work. Four optional, read-only WhatsApp Business label tools bring the total to 47. See [Tools](#tools) for the full reference and the [mode table](#tool-availability-by-mode).
+There are 45 tools advertised by default. That count includes `transcribe_audio`, which needs a speech-to-text engine before it can work, and `search_conversations`, which needs a local embedding model. Four optional, read-only WhatsApp Business label tools bring the total to 49. See [Tools](#tools) for the full reference and the [mode table](#tool-availability-by-mode).
 
 > **Data sharing.** Anything read through MCP tools or resources (messages, contact names, media bytes) is available to your client, which may pass it to its model provider. Transcription uploads audio to the endpoint you configure.
 
@@ -149,14 +159,14 @@ location /media/ {
 
 ## Tools
 
-The default set is 43 tools grouped by purpose. `-enable-labels` adds four read-only WhatsApp Business tools (47 total).
+The default set is 45 tools grouped by purpose. `-enable-labels` adds four read-only WhatsApp Business tools (49 total).
 
 ### Tool availability by mode
 
 | Mode | Labels off | Labels on |
 |---|---|---|
-| Full access (`serve`) | 43 tools | 47 tools |
-| Read-only (`serve -read-only`) | 15 tools | 19 tools |
+| Full access (`serve`) | 45 tools | 49 tools |
+| Read-only (`serve -read-only`) | 17 tools | 21 tools |
 
 - `transcribe_audio` is always advertised in full-access mode but works only when `WHATSAPP_MCP_TRANSCRIBE_URL` is set. It is excluded from read-only mode because it uploads private audio to another service.
 - Read-only mode removes tools that send messages, mark messages read, publish presence or change the WhatsApp account. It still allows network access, media downloads, history requests, writes to the local cache (including label syncs), MCP resources, and the operator pairing and reset actions on `/pair`. It is not a network-isolation mode: cached queries work while disconnected, but live operations need a connection. A client can still read any cached data.
@@ -173,6 +183,8 @@ The default set is 43 tools grouped by purpose. `-enable-labels` adds four read-
 | `get_poll_results` | Return the tally for a poll we have cached (includes 0-vote options) |
 | `download_media` | Download persisted media to a local path |
 | `request_sync` | Ask WhatsApp to backfill history for a chat that already has at least one cached message |
+| `search_messages` | Full-text search over message text and voice-note transcripts, ranked, ignoring case and accents; supports "phrases", prefix* and OR/NOT |
+| `search_conversations` | Search by meaning with a local embedding model (fused with full-text matches); returns stretches of conversation. Needs `WHATSAPP_MCP_EMBED_MODEL` |
 | `transcribe_audio` | Download an audio message, upload it to the configured speech-to-text service, and cache the transcript (opt-in; excluded from read-only mode) |
 
 ### Send
@@ -285,6 +297,9 @@ Environment only:
 
 - `WHATSAPP_MCP_PUBLIC_ORIGIN`: optional exact public HTTPS origin for browser clients behind a reverse proxy, for example `https://whatsapp.example.com`. Requires `-allow-remote` and bearer authentication.
 - `WHATSAPP_MCP_MEDIA_ROOT`: the allowlist root for user-supplied file paths (see [Sending and receiving files](#sending-and-receiving-files)).
+- `WHATSAPP_MCP_RATE_LIMIT=off`: disables the daemon's send and is_on_whatsapp throttle (45 s between sends, 30/hour, stricter for non-contacts, 3 lookups/minute). WhatsApp's own anti-abuse limits still apply, and bursts can get the account restricted.
+- `WHATSAPP_MCP_EMBED_MODEL`: path to a GGUF embedding model (for example `embeddinggemma-300M-Q8_0.gguf` from `huggingface.co/ggml-org/embeddinggemma-300M-GGUF`) for `search_conversations`. Requires `make build-whisper`, which links llama.cpp in on the same ggml as whisper.cpp. Chats are indexed in the background in stretches of up to 8 consecutive messages (split at 30-minute pauses), re-indexed after edits, deletions for me and new transcripts, and rebuilt when the model changes. Optional: `WHATSAPP_MCP_EMBED_IDLE` (default `10m`, `0` keeps the model loaded), `WHATSAPP_MCP_EMBED_CPU=1`, `WHATSAPP_MCP_EMBED_DEBUG=1`.
+- `WHATSAPP_MCP_WHISPER_MODEL`: path to a whisper.cpp ggml model (for example `ggml-large-v3-turbo-q8_0.bin` from `huggingface.co/ggerganov/whisper.cpp`). Requires a binary built with `make build-whisper`, which links whisper.cpp (Vulkan GPU, CPU fallback) and libopus in. Audio is transcribed in-process and never leaves the machine; this takes precedence over `WHATSAPP_MCP_TRANSCRIBE_URL`. With a local model, incoming voice notes are transcribed automatically on arrival (`WHATSAPP_MCP_TRANSCRIBE_AUTO=0` turns that off; `=1` turns it on for a remote service too). `list_messages` shows a cached transcript as `[transcript: "…"]` and its `query` also searches transcripts. Optional: `WHATSAPP_MCP_WHISPER_GPU` (GPU index; default is the first discrete GPU), `WHATSAPP_MCP_WHISPER_CPU=1` (force CPU), `WHATSAPP_MCP_WHISPER_IDLE` (free the model and its GPU memory after this long without transcriptions, as a Go duration; default `10m`, `0` keeps it loaded), `WHATSAPP_MCP_WHISPER_DEBUG=1` (whisper.cpp logs). Non-Ogg audio is converted with ffmpeg when it is installed.
 - `WHATSAPP_MCP_TRANSCRIBE_URL`: enables `transcribe_audio`. Base URL of a speech-to-text service that implements the OpenAI-compatible `POST /v1/audio/transcriptions` (a local whisper.cpp or faster-whisper server, LocalAI, or a hosted API). Unset = feature off. Loopback HTTP endpoints are allowed; non-loopback endpoints require HTTPS and explicit opt-in with `WHATSAPP_MCP_TRANSCRIBE_ALLOW_REMOTE=1`. That opt-in sends audio to another service, so use a trusted endpoint. HTTP redirects are refused; configure the final transcription endpoint directly.
   Optional: `WHATSAPP_MCP_TRANSCRIBE_MODEL`, `WHATSAPP_MCP_TRANSCRIBE_LANGUAGE` (ISO 639-1; empty = autodetect), `WHATSAPP_MCP_TRANSCRIBE_TOKEN` (bearer token for the service), `WHATSAPP_MCP_TRANSCRIBE_MAX_SECONDS` (default 600). Ogg/Opus duration is checked before upload; malformed streams are rejected. Other formats rely on the service's duration limit. Transcripts are third-party content and are cached in `messages.db`. The first transcript is reused; changing the model or language affects only messages without a cached transcript.
 

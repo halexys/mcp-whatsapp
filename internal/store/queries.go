@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-// listMessageColumns is the 15-column projection shared by ListMessages,
+// transcriptColumn is a voice note's cached transcript, or NULL.
+const transcriptColumn = "(SELECT t.text FROM transcripts AS t WHERE t.message_id = messages.id AND t.chat_jid = messages.chat_jid)"
+
+// listMessageColumns is the 16-column projection shared by ListMessages,
 // GetMessageContext and queryContextWindow.
 const listMessageColumns = "messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.edited_at IS NOT NULL, messages.revoked_at, " +
 	"messages.quoted_message_id, messages.quoted_chat_jid, messages.quoted_sender_jid, messages.quoted_text" + `, EXISTS (
@@ -21,7 +24,7 @@ const listMessageColumns = "messages.timestamp, messages.sender, chats.name, mes
   (substr(d.chat_jid, -4) = '@lid' AND '@s.whatsapp.net' IN (substr(messages.chat_jid, -15), substr(messages.quoted_chat_jid, -15))) OR
   (substr(d.chat_jid, -15) = '@s.whatsapp.net' AND '@lid' IN (substr(messages.chat_jid, -4), substr(messages.quoted_chat_jid, -4)))
  )
-)`
+)` + ", " + transcriptColumn
 
 // ListMessagesParams holds the filters accepted by ListMessages and
 // ListMessagesPage. Zero values mean "unset" except for Limit, which defaults
@@ -87,8 +90,9 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 		args = append(args, params.ChatJID)
 	}
 	if params.Query != "" {
-		whereClauses = append(whereClauses, "LOWER(messages.content) LIKE LOWER(?)")
-		args = append(args, "%"+params.Query+"%")
+		// Voice notes match on their transcript too.
+		whereClauses = append(whereClauses, "(LOWER(messages.content) LIKE LOWER(?) OR LOWER("+transcriptColumn+") LIKE LOWER(?))")
+		args = append(args, "%"+params.Query+"%", "%"+params.Query+"%")
 	}
 	if params.Cursor != "" {
 		ts, id, chatJID, err := decodeCursor(params.Cursor)
@@ -498,7 +502,7 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 	return out, rows.Err()
 }
 
-// scanListMessageRow scans the 15-column projection used by list_messages,
+// scanListMessageRow scans the 16-column projection used by list_messages,
 // get_message_context and the context window queries.
 func (s *Store) scanListMessageRow(row interface {
 	Scan(dest ...any) error
@@ -519,9 +523,10 @@ func (s *Store) scanListMessageRow(row interface {
 		quotedSender sql.NullString
 		quotedText   sql.NullString
 		quotedHidden bool
+		transcript   sql.NullString
 	)
 	if err := row.Scan(&ts, &sender, &chatName, &content, &isFromMe, &chatJID, &id, &mediaType, &edited, &revokedAt,
-		&quotedID, &quotedChat, &quotedSender, &quotedText, &quotedHidden); err != nil {
+		&quotedID, &quotedChat, &quotedSender, &quotedText, &quotedHidden, &transcript); err != nil {
 		return Message{}, err
 	}
 	if quotedHidden {
@@ -541,6 +546,7 @@ func (s *Store) scanListMessageRow(row interface {
 		QuotedChatJID:   quotedChat.String,
 		QuotedSenderJID: quotedSender.String,
 		QuotedText:      quotedText.String,
+		Transcript:      transcript.String,
 	}
 	setRevoked(&m, revokedAt)
 	m.IsGroup = strings.HasSuffix(m.ChatJID, "@g.us")
