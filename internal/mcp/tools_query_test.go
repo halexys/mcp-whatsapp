@@ -62,6 +62,18 @@ func TestPairingStatus_NilCache(t *testing.T) {
 	}
 }
 
+// A paired cache without a live connection reports disconnected, not
+// awaiting_qr: the session survives outages and needs no new QR.
+func TestPairingStatus_PairedDisconnected(t *testing.T) {
+	env := callPairingStatus(t, NewServer(nil, fakePairCache{paired: true}, false))
+	if env["state"] != "disconnected" {
+		t.Fatalf("state = %v, want disconnected", env["state"])
+	}
+	if _, ok := env["qr_payload"]; ok {
+		t.Errorf("qr_payload should be absent, got %v", env["qr_payload"])
+	}
+}
+
 // An unpaired cache with a pending QR yields awaiting_qr carrying the payload.
 func TestPairingStatus_AwaitingQRWithPayload(t *testing.T) {
 	env := callPairingStatus(t, NewServer(nil, fakePairCache{qr: "2@QRPAYLOAD"}, false))

@@ -304,7 +304,7 @@ func (s *Server) registerGetStatus() {
 // keeping the awaiting_qr / error envelopes free of any whatsmeow dependency.
 func (s *Server) registerPairingStatus() {
 	tool := mcp.NewTool("pairing_status",
-		mcp.WithDescription("Report the WhatsApp device-pairing state as a structured `setup_state` envelope for programmatic supervisors that surface the linking QR to their own clients (e.g. a polling daemon). Read-only; no side effects. Returns a JSON object `{type:\"setup_state\", state, …}` where `state` is `ready` (paired and connected; adds own_jid/own_phone), `awaiting_qr` (unpaired; adds qr_payload when a pairing code is cached, or expired=true when the last pairing session expired and a new one starts once /pair is opened or a pairing code is requested), or `error` (pairing cache unavailable)."),
+		mcp.WithDescription("Report the WhatsApp device-pairing state as a structured `setup_state` envelope for programmatic supervisors that surface the linking QR to their own clients (e.g. a polling daemon). Read-only; no side effects. Returns a JSON object `{type:\"setup_state\", state, …}` where `state` is `ready` (paired and connected; adds own_jid/own_phone), `disconnected` (paired but the connection is down; it reconnects on its own, no QR needed), `awaiting_qr` (unpaired; adds qr_payload when a pairing code is cached, or expired=true when the last pairing session expired and a new one starts once /pair is opened or a pairing code is requested), or `error` (pairing cache unavailable)."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -312,15 +312,19 @@ func (s *Server) registerPairingStatus() {
 	)
 	s.mcp.AddTool(tool, func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var ownJID, ownPhone string
-		ready := false
+		ready, disconnected := false, false
 		// Short-circuits before touching s.client unless we are paired, so a
 		// nil cache or unpaired state never dereferences the WhatsApp client.
-		if s.cache != nil && s.cache.Paired() && s.client.IsConnected() {
+		if s.cache != nil && s.cache.Paired() && s.client != nil && s.client.IsConnected() {
 			if wa := s.client.WA(); wa != nil && wa.Store != nil && wa.Store.ID != nil {
 				ownJID = wa.Store.ID.String()
 				ownPhone = wa.Store.ID.User
 				ready = true
 			}
+		} else if s.cache != nil && s.cache.Paired() {
+			// Linked but the socket is down (network outage, reconnect
+			// backoff): the session is intact, no QR is needed.
+			disconnected = true
 		}
 
 		resp := map[string]any{"type": "setup_state"}
@@ -329,6 +333,9 @@ func (s *Server) registerPairingStatus() {
 			resp["state"] = "ready"
 			resp["own_jid"] = ownJID
 			resp["own_phone"] = ownPhone
+		case disconnected:
+			resp["state"] = "disconnected"
+			resp["detail"] = "Paired but not connected to WhatsApp; reconnecting automatically (no QR needed)"
 		case s.cache == nil:
 			resp["state"] = "error"
 			resp["detail"] = "pairing cache unavailable"
